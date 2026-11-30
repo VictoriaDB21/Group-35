@@ -12,8 +12,8 @@ date: "2026-11-19"
 ###############################################################################
 
 ## ---- 0. Packages ------------------------------------------------------------
-install.packages(c("tidyverse", "pheatmap", "patchwork"))
-BiocManager::install(c("DESeq2", "edgeR", "limma", "EnsDb.Hsapiens.v75"))
+#install.packages(c("tidyverse", "pheatmap", "patchwork"))
+#BiocManager::install(c("DESeq2", "edgeR", "limma", "EnsDb.Hsapiens.v75"))
 
 library(tidyverse)
 library(DESeq2)
@@ -27,8 +27,8 @@ dir.create("figures", showWarnings = FALSE)
 
 
 ## ---- 1. Read the data -------------------------------------------------------
-counts_raw <- read.csv("/Users/victoria/Documents/GitHub/Group 35/Data/GSE80655_counts.csv",   check.names = FALSE)
-meta_raw   <- read.csv("/Users/victoria/Documents/GitHub/Group 35/Data/GSE80655_metadata.csv", check.names = FALSE,
+counts_raw <- read.csv("Data/GSE80655_counts.csv",   check.names = FALSE) 
+meta_raw   <- read.csv("Data/GSE80655_metadata.csv", check.names = FALSE, 
                        stringsAsFactors = FALSE)
 getwd()
 # Counts: first column = gene IDs, keep only numeric (sample) columns
@@ -349,7 +349,7 @@ chisq.test(table(meta_qc$diagnosis, meta_qc$sex), simulate.p.value = TRUE)
 
 # Save the analysis-ready objects
 saveRDS(list(counts = counts_f, meta = meta_qc, dds = dds, vsd = vsd),
-        "GSE80655_preprocessed.rds")
+        "Data/GSE80655_preprocessed.rds")
 sessionInfo()
 
 ```
