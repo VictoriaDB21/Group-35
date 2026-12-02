@@ -1,0 +1,249 @@
+---
+title: "Project 2026 – Part 3: Multiple testing study"
+subtitle: "GABAergic and activity-dependent genes in schizophrenia versus bipolar disorder (AnCg)"
+date: "2026-12-02"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: show
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.align = "center",
+                      fig.width = 8, fig.height = 4.5)
+```
+
+**Goal (from the assignment).** Perform a statistical test across at least 20 different features (= multiple hypotheses).
+
+**Research question.** Are genes of the GABAergic system and activity-dependent immediate-early genes differentially expressed in the anterior cingulate cortex between individuals with schizophrenia and individuals with bipolar disorder, after adjusting for age, sex, brain pH and RNA quality?
+
+**Why these genes?** Part 2 tested three genes (*GAD1*, *GAD2*, *EGR1*) combined. Here we extend them to the two biological systems they belong to, as reported by Ramaker et al. (2017): GABA metabolism (disrupted in schizophrenia and bipolar disorder) and *EGR1* (reduced in schizophrenia). Each gene is tested separately, which turns one hypothesis into 28 hypotheses and requires multiple testing correction. **The gene list was fixed before looking at the results**, to avoid selecting genes because they happen to be significant.
+
+# Packages and data
+
+```{r packages}
+library(tidyverse)
+library(edgeR)
+library(limma)
+library(org.Hs.eg.db)
+
+diag_cols <- c("Bipolar Disorder" = "#2f6fd0", "Schizophrenia" = "#c2412d")
+theme_set(theme_bw(base_size = 12))
+dir.create("figures", showWarnings = FALSE)
+```
+
+```{r data}
+# Raw counts: Part 1 saved a matrix filtered WITH group labels, which Part 3 may not use,
+# so we start again from the raw count file.
+counts_raw <- read.csv("GSE80655_counts.csv", check.names = FALSE)
+counts <- as.matrix(counts_raw[, -1]); rownames(counts) <- sub("\\..*$", "", counts_raw[[1]])
+
+# Metadata with imputed pH and RNA quality (% mitochondrial reads) from Part 1
+pre  <- readRDS("GSE80655_preprocessed.rds")
+meta <- pre$meta %>% left_join(dplyr::select(pre$qc, sample, pct_mito), by = "sample")
+
+# Subset: AnCg, schizophrenia vs bipolar disorder (one sample per donor)
+dat <- meta %>%
+  filter(region == "AnCg", diagnosis %in% c("Schizophrenia", "Bipolar Disorder")) %>%
+  mutate(diagnosis = factor(diagnosis, levels = c("Bipolar Disorder", "Schizophrenia")))
+stopifnot(!anyDuplicated(dat$donor))
+cnt <- counts[, dat$sample]
+stopifnot(identical(colnames(cnt), dat$sample))
+table(dat$diagnosis)
+```
+
+# The features: 28 pre-specified genes
+
+```{r genes}
+gene_sets <- list(
+  "GABA synthesis"        = c("GAD1", "GAD2"),
+  "GABA transport"        = c("SLC32A1", "SLC6A1", "SLC6A11"),
+  "GABA receptors"        = c("GABRA1", "GABRA2", "GABRA5", "GABRB1", "GABRB2", "GABRG2", "GABBR1", "GABBR2"),
+  "Interneuron markers"   = c("PVALB", "SST", "VIP", "RELN", "LHX6"),
+  "EGR family"            = c("EGR1", "EGR2", "EGR3", "EGR4"),
+  "Other immediate-early" = c("FOS", "FOSB", "JUNB", "ARC", "NPAS4", "NR4A1"))
+
+gene_tab <- enframe(gene_sets, name = "family", value = "symbol") %>% unnest(symbol) %>%
+  mutate(ensembl = mapIds(org.Hs.eg.db, symbol, "ENSEMBL", "SYMBOL"),
+         system  = ifelse(family %in% c("EGR family", "Other immediate-early"),
+                          "Activity-dependent", "GABAergic"))
+stopifnot(all(gene_tab$ensembl %in% rownames(cnt)))
+nrow(gene_tab)
+gene_tab
+```
+
+# Requirement 1 – Contrast of interest and model per feature
+
+**Contrast.** Schizophrenia versus bipolar disorder (reference = bipolar disorder). A positive log2 fold change means higher expression in schizophrenia.
+
+**Model per gene.** For every gene *g* we fit the same linear model on log2-CPM values:
+$$\text{expression}_g = \beta_0 + \beta_1\,\text{SZ} + \beta_2\,\text{age} + \beta_3\,\text{sex} + \beta_4\,\text{pH} + \beta_5\,\text{RNA quality} + \varepsilon$$
+and test **H₀: β₁ = 0** (no difference between schizophrenia and bipolar disorder after adjustment) against **H₁: β₁ ≠ 0**.
+
+We use **limma-voom**, the standard method for RNA-seq taught in the course:
+
+- `voom()` converts counts to log2-CPM and gives each observation a weight based on the mean–variance relation of count data;
+- `lmFit()` fits the linear model per gene;
+- `eBayes()` shrinks each gene's variance towards a common value estimated from all genes ("borrowing information"), which gives more stable tests with only 48 samples.
+
+# Requirement 2 – Remove uninformative features (label-independent filter)
+
+```{r filter}
+# Criterion: CPM >= 1 in at least 10 of the 48 samples.
+# This uses only the expression values, NOT the diagnosis labels.
+keep <- rowSums(cpm(cnt) >= 1) >= 10
+c(all_genes = nrow(cnt), retained = sum(keep), removed = sum(!keep))
+
+# Are all 28 genes retained?
+gene_tab$retained <- gene_tab$ensembl %in% names(keep)[keep]
+table(gene_tab$retained)
+
+# Expression level of the 28 genes (median log2-CPM)
+lcpm <- cpm(cnt, log = TRUE)
+gene_tab$median_logCPM <- round(apply(lcpm[gene_tab$ensembl, ], 1, median), 1)
+gene_tab %>% arrange(median_logCPM) %>% dplyr::select(symbol, family, median_logCPM) %>% head(5)
+```
+
+**Why this criterion?** Genes that are (almost) never detected carry no information, and with few counts the variance estimate is unreliable. CPM instead of raw counts makes the threshold independent of library size. "At least 10 samples" is smaller than each group (24), so a gene expressed in only one group would still pass. Because the criterion ignores the diagnosis labels, it cannot favour genes that differ between the groups, which would bias the p-values.
+
+**Result.** All 28 genes pass the filter, so **28 features are tested**. A few genes (*PVALB*, *EGR2*, *NPAS4*) have a low median expression, so their estimates are less precise.
+
+# Fitting the model
+
+```{r voom}
+# Normalization and voom on all retained genes: the mean-variance trend and the empirical
+# Bayes prior are estimated more reliably from ~17,000 genes than from 28.
+dge <- DGEList(cnt[keep, ])
+dge <- calcNormFactors(dge, method = "TMM")
+design <- model.matrix(~ diagnosis + age + sex + ph + pct_mito, data = dat)
+colnames(design)
+
+v   <- voom(dge, design, plot = TRUE)
+fit <- eBayes(lmFit(v, design))
+```
+
+# Requirement 3 – Multiple testing correction
+
+```{r results}
+coef_sz <- "diagnosisSchizophrenia"
+res_all <- topTable(fit, coef = coef_sz, number = Inf, sort.by = "none", confint = TRUE)
+
+# Family of hypotheses = the 28 pre-specified genes -> correct within these 28
+res <- res_all[gene_tab$ensembl, ] %>%
+  rownames_to_column("ensembl") %>%
+  left_join(gene_tab, by = "ensembl") %>%
+  mutate(FDR_BH     = p.adjust(P.Value, method = "BH"),
+         Bonferroni = p.adjust(P.Value, method = "bonferroni"),
+         FC         = 2^logFC) %>%
+  arrange(P.Value)
+
+res %>%
+  transmute(symbol, family, logFC = round(logFC, 2), CI = sprintf("[%.2f, %.2f]", CI.L, CI.R),
+            FC = round(FC, 2), p = signif(P.Value, 3), FDR_BH = signif(FDR_BH, 3),
+            Bonferroni = signif(Bonferroni, 3))
+
+c(tested = nrow(res),
+  nominal_p_0.05 = sum(res$P.Value < 0.05),
+  FDR_0.05 = sum(res$FDR_BH < 0.05),
+  Bonferroni_0.05 = sum(res$Bonferroni < 0.05))
+```
+
+**Why a correction?** With 28 tests at α = 0.05, we expect about 1.4 false positives if no gene truly differs. The chance of at least one false positive is 1 − 0.95²⁸ ≈ 76 %.
+
+**Why Benjamini–Hochberg (FDR)?** It controls the expected *proportion* of false positives among the genes called significant. Bonferroni controls the chance of even one false positive, which is very strict and loses power. For a screening of candidate genes, FDR is the usual choice. Bonferroni is shown for comparison.
+
+**Why correct only within the 28 genes?** The research question is about these 28 pre-specified genes, so they form the family of hypotheses. The other ~17,000 genes are only used to estimate the voom trend and the empirical Bayes prior, not tested. Selecting a smaller, pre-specified family gives more power than correcting for all genes, but is only valid because the list was fixed before the analysis.
+
+## Context: genome-wide
+
+```{r genomewide, fig.width = 9, fig.height = 4}
+res_all$FDR_genome <- p.adjust(res_all$P.Value, "BH")
+c(genes_tested = nrow(res_all), FDR_0.05_genome_wide = sum(res_all$FDR_genome < 0.05))
+
+par(mfrow = c(1, 2))
+hist(res_all$P.Value, breaks = 40, col = "grey80", border = "white",
+     main = "All retained genes", xlab = "p-value")
+hist(res$P.Value, breaks = seq(0, 1, .1), col = "#9ec5f8", border = "white",
+     main = "28 pre-specified genes", xlab = "p-value")
+```
+
+**Why?** If no gene differs, p-values are uniformly distributed (flat histogram). A peak near 0 indicates true differences. A clearly non-uniform shape without a peak at 0 can point to a problem with the model.
+
+**Result.** Genome-wide, no gene reaches FDR < 0.05 either. The histogram is flat to slightly increasing towards 1: there are somewhat *fewer* small p-values than expected under the null hypothesis. We check below whether this is unusual.
+
+## Checking the p-value distribution: permutations and quality weights
+
+```{r permutation}
+# 1) Permutation check: shuffle the diagnosis labels and refit. Under a correct model the
+#    fraction of genes with p < 0.05 should vary around 5 %.
+set.seed(2026)
+perm_frac <- replicate(10, {
+  d_perm <- dat %>% mutate(diagnosis = sample(diagnosis))
+  des_p  <- model.matrix(~ diagnosis + age + sex + ph + pct_mito, data = d_perm)
+  mean(eBayes(lmFit(voom(dge, des_p), des_p))$p.value[, coef_sz] < 0.05)
+})
+round(c(observed = mean(res_all$P.Value < 0.05), perm_min = min(perm_frac),
+        perm_median = median(perm_frac), perm_max = max(perm_frac)), 3)
+
+# 2) Sensitivity analysis: sample quality weights down-weight lower-quality samples
+#    (Part 1 showed several donors with poor tissue quality)
+vq  <- voomWithQualityWeights(dge, design)
+fq  <- eBayes(lmFit(vq, design))
+p_q <- fq$p.value[gene_tab$ensembl, coef_sz]
+c(nominal_p_0.05 = sum(p_q < 0.05), FDR_0.05 = sum(p.adjust(p_q, "BH") < 0.05),
+  genome_wide_FDR_0.05 = sum(p.adjust(fq$p.value[, coef_sz], "BH") < 0.05))
+```
+
+**Interpretation.** With shuffled labels, the fraction of genes with p < 0.05 varies widely (from `r round(100*min(perm_frac), 1)` % to `r round(100*max(perm_frac), 1)` %), because genes are correlated and the same 48 samples are used each time. The observed fraction (`r round(100*mean(res_all$P.Value < 0.05), 1)` %) lies within that range, so the shape of the histogram does not indicate a problem with the model. With sample quality weights, the conclusion is the same: none of the 28 genes is significant after correction.
+
+# Requirement 4 – Visualisation
+
+```{r volcano, fig.width = 8, fig.height = 5.5}
+p_volcano <- ggplot(res, aes(logFC, -log10(P.Value), colour = system)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 2, colour = "grey50") +
+  geom_vline(xintercept = 0, colour = "grey80") +
+  geom_point(size = 3) +
+  geom_text(aes(label = symbol), size = 3, vjust = -0.9, show.legend = FALSE, check_overlap = TRUE) +
+  scale_colour_manual(values = c("GABAergic" = "#2f6fd0", "Activity-dependent" = "#d98a1c")) +
+  labs(x = "log2 fold change (schizophrenia / bipolar disorder)", y = "-log10(p-value)", colour = NULL,
+       title = "28 candidate genes, adjusted for age, sex, pH and RNA quality",
+       caption = "Dashed line: unadjusted p = 0.05.") +
+  theme(legend.position = "bottom")
+print(p_volcano)
+ggsave("figures/P3_volcano.png", p_volcano, width = 8, height = 5.5)
+```
+
+```{r forest, fig.width = 8, fig.height = 7}
+p_ci <- res %>%
+  mutate(family = factor(family, levels = names(gene_sets)),
+         symbol = fct_reorder(symbol, logFC)) %>%
+  ggplot(aes(logFC, symbol, colour = system)) +
+  geom_vline(xintercept = 0, linetype = 2) +
+  geom_errorbarh(aes(xmin = CI.L, xmax = CI.R), height = .25) +
+  geom_point(size = 2.5) +
+  facet_grid(family ~ ., scales = "free_y", space = "free_y") +
+  scale_colour_manual(values = c("GABAergic" = "#2f6fd0", "Activity-dependent" = "#d98a1c")) +
+  labs(x = "log2 fold change with 95% CI (schizophrenia / bipolar disorder)", y = NULL,
+       title = "Effect size per gene") +
+  theme(legend.position = "none", strip.text.y = element_text(angle = 0))
+print(p_ci)
+ggsave("figures/P3_effect_sizes.png", p_ci, width = 8, height = 7)
+```
+
+**Why these figures?** The volcano plot shows effect size and statistical evidence together. The second figure shows each log2 fold change with its 95% confidence interval, grouped by gene family, so the reader sees not only *whether* a gene differs but also *how large* and *how precise* the estimate is. An interval crossing 0 is compatible with no difference.
+
+# Requirement 5 – Interpretation
+
+```{r interpretation, echo = FALSE}
+n_fdr <- sum(res$FDR_BH < 0.05); n_nom <- sum(res$P.Value < 0.05)
+top <- res[1, ]
+```
+
+Of the 28 tested genes, `r n_nom` had an unadjusted p-value below 0.05 and **`r n_fdr` remained significant after Benjamini–Hochberg correction (FDR < 0.05)**. The smallest p-value was for *`r top$symbol`* (log2 fold change `r round(top$logFC, 2)`, 95% CI `r round(top$CI.L, 2)` to `r round(top$CI.R, 2)`, p = `r signif(top$P.Value, 2)`, FDR = `r signif(top$FDR_BH, 2)`).
+
+`r if (n_fdr == 0) "**Correct interpretation.** After correction for multiple testing, there is no evidence that any of these GABAergic or activity-dependent genes is differentially expressed between schizophrenia and bipolar disorder in the AnCg. This does not mean that the genes are expressed identically: most confidence intervals still allow small differences in either direction, and with 24 donors per group the power to detect small effects is limited. None of the genes reaches even an unadjusted p < 0.05; the strongest trend (PVALB) is far from significant after correction. This agrees with Part 2 and supports the idea that the GABAergic and EGR1 changes reported against controls are largely shared by both disorders." else "**Correct interpretation.** At an FDR of 5%, we expect on average no more than 5% of the genes called significant to be false positives. The significant genes are therefore candidates for a difference between schizophrenia and bipolar disorder in the AnCg, which should be confirmed in an independent cohort. Non-significant genes are not proven to be equal between the groups."`
+
+```{r session}
+sessionInfo()
+```
