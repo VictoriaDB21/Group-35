@@ -36,11 +36,13 @@ dir.create("figures", showWarnings = FALSE)
 ```{r data}
 # Raw counts: Part 1 saved a matrix filtered WITH group labels, which Part 3 may not use,
 # so we start again from the raw count file.
-counts_raw <- read.csv("GSE80655_counts.csv", check.names = FALSE)
-counts <- as.matrix(counts_raw[, -1]); rownames(counts) <- sub("\\..*$", "", counts_raw[[1]])
+counts_raw <- read.csv("../Data/GSE80655_counts.csv", check.names = FALSE)
+is_num <- vapply(counts_raw, is.numeric, logical(1))
+counts <- as.matrix(counts_raw[, is_num, drop = FALSE])
+rownames(counts) <- make.unique(sub("\\..*$", "", counts_raw[[1]]))
 
 # Metadata with imputed pH and RNA quality (% mitochondrial reads) from Part 1
-pre  <- readRDS("GSE80655_preprocessed.rds")
+pre  <- readRDS("../Data/GSE80655_preprocessed.rds")
 meta <- pre$meta %>% left_join(dplyr::select(pre$qc, sample, pct_mito), by = "sample")
 
 # Subset: AnCg, schizophrenia vs bipolar disorder (one sample per donor)
@@ -242,7 +244,7 @@ top <- res[1, ]
 
 Of the 28 tested genes, `r n_nom` had an unadjusted p-value below 0.05 and **`r n_fdr` remained significant after Benjamini–Hochberg correction (FDR < 0.05)**. The smallest p-value was for *`r top$symbol`* (log2 fold change `r round(top$logFC, 2)`, 95% CI `r round(top$CI.L, 2)` to `r round(top$CI.R, 2)`, p = `r signif(top$P.Value, 2)`, FDR = `r signif(top$FDR_BH, 2)`).
 
-`r if (n_fdr == 0) "**Correct interpretation.** After correction for multiple testing, there is no evidence that any of these GABAergic or activity-dependent genes is differentially expressed between schizophrenia and bipolar disorder in the AnCg. This does not mean that the genes are expressed identically: most confidence intervals still allow small differences in either direction, and with 24 donors per group the power to detect small effects is limited. None of the genes reaches even an unadjusted p < 0.05; the strongest trend (PVALB) is far from significant after correction. This agrees with Part 2 and supports the idea that the GABAergic and EGR1 changes reported against controls are largely shared by both disorders." else "**Correct interpretation.** At an FDR of 5%, we expect on average no more than 5% of the genes called significant to be false positives. The significant genes are therefore candidates for a difference between schizophrenia and bipolar disorder in the AnCg, which should be confirmed in an independent cohort. Non-significant genes are not proven to be equal between the groups."`
+`r paste0(if (n_fdr == 0) "**Correct interpretation.** After correction for multiple testing, there is no evidence that any of these GABAergic or activity-dependent genes is differentially expressed between schizophrenia and bipolar disorder in the AnCg. This does not mean that the genes are expressed identically: most confidence intervals still allow small differences in either direction, and with 24 donors per group the power to detect small effects is limited. None of the genes reaches even an unadjusted p < 0.05; the strongest trend (", top$symbol, ") is far from significant after correction. This agrees with Part 2 and supports the idea that the GABAergic and EGR1 changes reported against controls are largely shared by both disorders." else "**Correct interpretation.** At an FDR of 5%, we expect on average no more than 5% of the genes called significant to be false positives. The significant genes are therefore candidates for a difference between schizophrenia and bipolar disorder in the AnCg, which should be confirmed in an independent cohort. Non-significant genes are not proven to be equal between the groups.")`
 
 ```{r session}
 sessionInfo()

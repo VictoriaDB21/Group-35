@@ -32,7 +32,7 @@ dir.create("figures", showWarnings = FALSE)
 
 ```{r data}
 # Analysis-ready objects from Part 1 (filtered, normalized, VST-transformed)
-pre  <- readRDS("GSE80655_preprocessed.rds")
+pre  <- readRDS("../Data/GSE80655_preprocessed.rds")
 vmat <- assay(pre$vsd)
 meta <- pre$meta %>%
   left_join(select(pre$qc, sample, pct_mito), by = "sample")
@@ -250,7 +250,7 @@ bind_rows(
   "1. Main model"                          = fit_lrt(dat, all_covs),
   "2. Unadjusted (genes only)"             = fit_lrt(dat, character(0)),
   "3. Only pH and RNA quality"             = fit_lrt(dat, c("ph_z", "pct_mito_z")),
-  "4. Without donor with imputed pH"       = fit_lrt(filter(dat, !ph_imputed), all_covs),
+  "4. Without donor with imputed pH"       = fit_lrt(if ("ph_imputed" %in% names(dat)) filter(dat, !ph_imputed) else dat, all_covs),
   "5. Without donors flagged in Part 1"    = fit_lrt(filter(dat, !donor %in% flagged), all_covs),
   .id = "model") %>%
   mutate(across(where(is.numeric), ~ signif(.x, 3)))
