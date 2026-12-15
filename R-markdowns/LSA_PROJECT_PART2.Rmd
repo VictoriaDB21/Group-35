@@ -22,7 +22,6 @@ knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.align = "center",
 library(tidyverse)
 library(SummarizedExperiment)   # assay() for the VST object from Part 1
 library(car)                    # vif()
-library(patchwork)
 
 # Same colours for the two diagnoses in every figure of the report
 diag_cols <- c("Bipolar Disorder" = "#2f6fd0", "Schizophrenia" = "#c2412d")
@@ -32,7 +31,7 @@ dir.create("figures", showWarnings = FALSE)
 
 ```{r data}
 # Analysis-ready objects from Part 1 (filtered, normalized, VST-transformed)
-pre  <- readRDS("GSE80655_preprocessed.rds")
+pre  <- readRDS("../Data/GSE80655_preprocessed.rds")
 vmat <- assay(pre$vsd)
 meta <- pre$meta %>%
   left_join(select(pre$qc, sample, pct_mito), by = "sample")
@@ -245,6 +244,7 @@ fit_lrt <- function(d, covs) {
 }
 all_covs <- c("age_z", "sex", "ph_z", "pct_mito_z")
 flagged  <- pre$qc %>% filter(flag_cor) %>% pull(donor) %>% unique()
+dat$pmi_z <- z(dat$pmi)
 
 bind_rows(
   "1. Main model"                          = fit_lrt(dat, all_covs),
@@ -252,13 +252,14 @@ bind_rows(
   "3. Only pH and RNA quality"             = fit_lrt(dat, c("ph_z", "pct_mito_z")),
   "4. Without donor with imputed pH"       = fit_lrt(filter(dat, !ph_imputed), all_covs),
   "5. Without donors flagged in Part 1"    = fit_lrt(filter(dat, !donor %in% flagged), all_covs),
+  "6. With PMI added"                      = fit_lrt(dat, c(all_covs, "pmi_z")),
   .id = "model") %>%
   mutate(across(where(is.numeric), ~ signif(.x, 3)))
 ```
 
-**Why?** With few events per variable and a few donors of doubtful tissue quality, it is important to show whether the conclusion depends on one modelling choice.
+**Why?** With few events per variable and a few donors of doubtful tissue quality, it is important to show whether the conclusion depends on one modelling choice. Model 5 removes every donor with at least one flagged sample in any region, because the flags in Part 1 clustered by donor.
 
-**Result.** In all five models the combined test stays clearly non-significant (p ≈ 0.7) and the odds ratios stay close to 1, so the conclusion does not depend on the choice of covariates, the imputed pH value or the donors flagged in Part 1.
+**Result.** In all six models the combined test stays clearly non-significant (p ≈ 0.7), so the conclusion does not depend on these modelling choices. The odds ratio for the GABA score varies more (up to 1.6) in the smallest subset.
 
 # Visualisation
 
@@ -277,17 +278,17 @@ ggsave("figures/P2_gene_boxplots.png", p_genes, width = 10, height = 4)
 
 ```{r fig_forest, fig.width = 7, fig.height = 3.8}
 p_forest <- ggplot(or_tab, aes(OR, fct_rev(factor(label, levels = label)))) +
-  geom_vline(xintercept = 1, linetype = 2) +
+  geom_vline(xintercept = 1, linetype = 2, colour = "green") +
   geom_errorbarh(aes(xmin = lower, xmax = upper), height = .2) +
-  geom_point(size = 3, colour = "#c2412d") +
+  geom_point(size = 3, colour = "grey20") +
   scale_x_log10() +
-  labs(x = "Odds ratio for schizophrenia vs bipolar disorder (95% CI, log scale)", y = NULL,
+  labs(x = "Odds ratio for SZ vs BD (95% CI, log scale)", y = NULL,
        title = "Multivariable logistic regression")
 print(p_forest)
 ggsave("figures/P2_forest_plot.png", p_forest, width = 7, height = 3.8)
 ```
 
-**Why these two figures?** The boxplots show the raw data per group, so the reader can see the size of the overlap. The forest plot shows the result of the model: each odds ratio with its confidence interval, after adjustment. An interval that crosses the dashed line (OR = 1) is compatible with no association.
+**Why these two figures?** The boxplots show the raw data per group, so the reader can see the size of the overlap. The forest plot shows the result of the model: each odds ratio with its confidence interval, after adjustment. An interval that crosses the green dashed line (OR = 1) is compatible with no association.
 
 # Conclusion
 
@@ -298,7 +299,7 @@ gaba <- or_tab %>% filter(term == "GABA_score_z"); egr1 <- or_tab %>% filter(ter
 
 The likelihood-ratio test for the combined effect of the GABA score and *EGR1* gives **χ² = `r round(lrt$Deviance[2], 2)`, df = 2, p = `r signif(p_main, 3)`**. The odds ratio per standard deviation is `r round(gaba$OR, 2)` (95% CI `r round(gaba$lower, 2)`–`r round(gaba$upper, 2)`) for the GABA score and `r round(egr1$OR, 2)` (95% CI `r round(egr1$lower, 2)`–`r round(egr1$upper, 2)`) for *EGR1*.
 
-`r if (p_main < 0.05) "We therefore reject H0: after adjustment for age, sex, brain pH and RNA quality, GABAergic gene expression and/or EGR1 expression differ between schizophrenia and bipolar disorder in the AnCg." else "We therefore cannot reject H0: after adjustment for age, sex, brain pH and RNA quality, we find no evidence that GABAergic gene expression or EGR1 expression differ between schizophrenia and bipolar disorder in the AnCg. This does not prove that there is no difference: with 24 donors per group, only fairly large effects can be detected, and the wide confidence intervals are compatible with small to moderate effects in either direction. A plausible biological explanation is that the changes in these genes reported versus controls are shared by both disorders, rather than specific to schizophrenia."`
+`r if (p_main < 0.05) "We therefore reject H0: after adjustment for age, sex, brain pH and RNA quality, GABAergic gene expression and/or EGR1 expression differ between schizophrenia and bipolar disorder in the AnCg." else "We therefore cannot reject H0: after adjustment for age, sex, brain pH and RNA quality, we find no evidence that GABAergic gene expression or EGR1 expression differ between schizophrenia and bipolar disorder in the AnCg. This does not prove that there is no difference: with 24 donors per group, only fairly large effects can be detected, and the wide confidence intervals do not rule out large effects in either direction. A plausible biological explanation is that the changes in these genes reported versus controls are shared by both disorders, rather than specific to schizophrenia, but we could not test this because controls were not included."`
 
 **Limitations.** Few events per variable (about 4), post-mortem tissue, unknown medication (antipsychotics and mood stabilizers may affect expression), and no independent validation cohort.
 

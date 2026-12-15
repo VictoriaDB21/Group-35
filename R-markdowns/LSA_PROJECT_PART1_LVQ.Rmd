@@ -12,8 +12,8 @@ date: "2026-11-19"
 ###############################################################################
 
 ## ---- 0. Packages ------------------------------------------------------------
-install.packages(c("tidyverse", "pheatmap", "patchwork"))
-BiocManager::install(c("DESeq2", "edgeR", "limma", "EnsDb.Hsapiens.v75"))
+#install.packages(c("tidyverse", "pheatmap", "patchwork"))
+#BiocManager::install(c("DESeq2", "edgeR", "limma", "EnsDb.Hsapiens.v75"))
 
 library(tidyverse)
 library(DESeq2)
@@ -27,8 +27,8 @@ dir.create("figures", showWarnings = FALSE)
 
 
 ## ---- 1. Read the data -------------------------------------------------------
-counts_raw <- read.csv("Data/GSE80655_counts.csv",   check.names = FALSE) 
-meta_raw   <- read.csv("Data/GSE80655_metadata.csv", check.names = FALSE, 
+counts_raw <- read.csv("../Data/GSE80655_counts.csv",   check.names = FALSE) 
+meta_raw   <- read.csv("../Data/GSE80655_metadata.csv", check.names = FALSE, 
                        stringsAsFactors = FALSE)
 getwd()
 # Counts: first column = gene IDs, keep only numeric (sample) columns
@@ -154,11 +154,25 @@ for (v in c("age", "ph", "pmi")) if (v %in% names(meta) && any(is.na(meta[[v]]))
 # Q3. Samples or features that behave unlike the rest
 ###############################################################################
 ## 3a. Sample-level QC metrics
+if (requireNamespace("EnsDb.Hsapiens.v75", quietly = TRUE)) {
+  gi <- ensembldb::genes(EnsDb.Hsapiens.v75::EnsDb.Hsapiens.v75)
+  sym <- gi$symbol[match(rownames(counts), gi$gene_id)]
+  mito_idx <- which(grepl("^MT-", sym))
+} else {
+  mito_idx <- integer(0)
+}
+
+pct_mito <- if (length(mito_idx) > 0) {
+  colSums(counts[mito_idx, , drop = FALSE]) / colSums(counts) * 100
+} else {
+  rep(NA_real_, ncol(counts))
+}
 qc <- tibble(sample      = colnames(counts),
              lib_size    = colSums(counts),
              n_detected  = colSums(counts > 0),
              pct_top100  = apply(counts, 2, function(x)
-                             sum(sort(x, decreasing = TRUE)[1:100]) / sum(x) * 100)) %>%
+                             sum(sort(x, decreasing = TRUE)[1:100]) / sum(x) * 100),
+             pct_mito = pct_mito) %>%
   left_join(meta, by = "sample")
 
 summary(qc$lib_size)
@@ -198,6 +212,7 @@ logcpm_raw <- cpm(counts, log = TRUE, prior.count = 1)
 keep_tmp   <- rowMeans(logcpm_raw) > 1
 cor_mat    <- cor(logcpm_raw[keep_tmp, ], method = "spearman")
 qc$median_cor <- apply(cor_mat, 1, function(r) median(r[-which.max(r)]))
+qc$flag_cor   <- mad_out(qc$median_cor)
 ann <- data.frame(region = meta$region, diagnosis = meta$diagnosis, row.names = meta$sample)
 pheatmap(cor_mat, annotation_col = ann, show_rownames = FALSE, show_colnames = FALSE,
          main = "Sample-sample Spearman correlation",
@@ -348,8 +363,8 @@ for (v in intersect(c("age", "ph", "pmi"), names(meta_qc)))
 chisq.test(table(meta_qc$diagnosis, meta_qc$sex), simulate.p.value = TRUE)
 
 # Save the analysis-ready objects
-saveRDS(list(counts = counts_f, meta = meta_qc, dds = dds, vsd = vsd),
-        "Data/GSE80655_preprocessed.rds")
+saveRDS(list(counts = counts_f, meta = meta_qc, dds = dds, vsd = vsd, qc = qc),
+        "../Data/GSE80655_preprocessed.rds")
 sessionInfo()
 
 ```
