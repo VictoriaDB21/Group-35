@@ -253,10 +253,10 @@ p_qc <- p1 / p2 / p3
 print(p_qc)
 ggsave("figures/Q3_sample_qc.png", p_qc, width = 8, height = 9)
 
-# Flag samples > 3 MAD from the median on log library size / detected genes
-mad_out <- function(x) abs(x - median(x)) > 3 * mad(x)
-qc <- qc %>% mutate(flag_libsize  = mad_out(log10(lib_size)),
-                    flag_detected = mad_out(n_detected))
+# Flag samples below Q1 - 1.5 x IQR or above Q3 + 1.5 x IQR (IQR rule, as in the course)
+iqr_out <- function(x) x < quantile(x, 0.25) - 1.5 * IQR(x) | x > quantile(x, 0.75) + 1.5 * IQR(x)
+qc <- qc %>% mutate(flag_libsize  = iqr_out(log10(lib_size)),
+                    flag_detected = iqr_out(n_detected))
 qc %>% filter(flag_libsize | flag_detected) %>%
   select(sample, region, diagnosis, lib_size, n_detected, pct_mito)
 
