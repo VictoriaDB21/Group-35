@@ -23,6 +23,7 @@ knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.align = "center",
 # Packages and data
 
 ```{r packages}
+#BiocManager::install("org.Hs.eg.db")
 library(tidyverse)
 library(edgeR)
 library(limma)
@@ -42,7 +43,7 @@ counts <- as.matrix(counts_raw[, is_num, drop = FALSE])
 rownames(counts) <- make.unique(sub("\\..*$", "", counts_raw[[1]]))
 
 # Metadata with imputed pH and RNA quality (% mitochondrial reads) from Part 1
-pre  <- readRDS("../Data/GSE80655_preprocessed.rds")
+pre  <- readRDS("GSE80655_preprocessed.rds")
 meta <- pre$meta %>% left_join(dplyr::select(pre$qc, sample, pct_mito), by = "sample")
 
 # Subset: AnCg, schizophrenia vs bipolar disorder (one sample per donor)
