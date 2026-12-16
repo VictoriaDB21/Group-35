@@ -61,24 +61,26 @@ if (nrow(counts) < ncol(counts)) counts <- t(counts)
 # Q1. How many samples and features? What type is each variable?
 
 ```{r q1}
-dim(counts)                       # paper: 57,905 genes x 281 samples
-dim(meta_raw)
-str(meta_raw)
-head(counts[, 1:5])
+# VIEW DIMENSIONS AND CONTENT
+dim(counts)  # gives the dimension of the counts-file: 57,905 genes x 281 samples
+dim(meta_raw) # gives the dimension of the meta-data file: 281x11 -> 11 colums metadata per sample
+str(meta_raw) # to compactly display the internal structure of the meta-data
+head(counts[, 1:5]) #returns the first 6 rows of the counts-file
 
 # Are counts raw integers? (needed for DESeq2)
-all(counts == round(counts))
-range(counts)
+all(counts == round(counts)) #TRUE
+range(counts) # gives the minimum (0) and maximum (5831707) of the genes that are read 
 
-# Find the metadata column whose values match the count-matrix column names
+# FIND THE METADATA COLUMN WHOSE VALUES MATCH THE COUNT-MATRIX COLUMN NAMES
 id_col <- names(meta_raw)[vapply(meta_raw,
             function(x) mean(colnames(counts) %in% as.character(x)) > 0.9,
             logical(1))][1]
-id_col
+id_col # 'description' is the column with the sample names in the metadata, which are the column names of the counts-file -> we can link the 2 files with this
 
-col_map <- c(sample    = id_col,
-             region    = "brain_region",        # AnCg / DLPFC / nAcc
-             diagnosis = "diagnosis",           # Control / Major Depression / Bipolar Disorder / Schizophrenia
+# RENAMING THE COLUMNS OF THE METADATA FILE
+col_map <- c(sample    = id_col, # we are renaming the column names of the metadata file + we are leaving the 'GSM' and 'title' column out because they are irrelevant
+             region    = "brain_region",        # the possibilities of brain regions: AnCg / DLPFC / nAcc
+             diagnosis = "diagnosis",           # the possibilities in the diagnosis cathegoy: Control / Major Depression / Bipolar Disorder / Schizophrenia
              age       = "age",
              sex       = "sex",
              ph        = "brain_pH",
@@ -88,11 +90,19 @@ col_map <- c(sample    = id_col,
 
 meta <- meta_raw %>% select(any_of(col_map))    # renames + drops missing ones
 
+# MAKING MISSING VALUES IDENTIFIABLE
 # Recode empty strings / text placeholders as real NAs
+na_before <- colSums(is.na(meta))                     # ADDED: NAs before recoding
 meta <- meta %>% mutate(across(where(is.character),
           ~ na_if(na_if(na_if(trimws(.x), ""), "NA"), "unknown")))
 
-# Variable types
+# REPORT WHICH COLUMNS HAVE MISSING VALUES
+na_after <- colSums(is.na(meta))
+cat("Recoding done:", sum(na_after - na_before), "text placeholders converted to NA\n")
+cat("Columns with missing values:", sum(na_after > 0), "\n")
+na_after[na_after > 0] # only 1 column has missing values -> this column is 'ph' and it has 3 missing values -> the 3 missing values come from the same donor (4463)
+
+# VARIABLE TYPES -> assigns the correct data type to each variable in the metadata, so that R knows how to perform calculations with them.
 meta <- meta %>% mutate(
   region    = factor(region),
   diagnosis = factor(diagnosis),
@@ -100,26 +110,31 @@ meta <- meta %>% mutate(
   across(any_of(c("race", "donor")), factor),
   across(any_of(c("age", "ph", "pmi")), as.numeric))
 
+# MAKE THE CONTROL GROUP THE REFERENCE GROUP
 meta$diagnosis <- relevel(meta$diagnosis,
                           ref = grep("ctl|control", levels(meta$diagnosis),
-                                     ignore.case = TRUE, value = TRUE)[1])
+                                     ignore.case = TRUE, value = TRUE)[1]) 
 
-# Align metadata rows with count columns
+# ALIGN METADETA ROWS WITH COUNT-DATA COLUMNS
 meta   <- meta[match(colnames(counts), meta$sample), ]
 stopifnot(identical(meta$sample, colnames(counts)))
 rownames(meta) <- meta$sample
 
-# Overview tables
+# MAKE AN OVERVIEW OF THE DATASET -> how the samples are distributed among the groups
 summary(meta)
 table(meta$region, meta$diagnosis)
 table(meta$diagnosis, meta$sex)
 
 n_distinct(meta$donor)                 # paper: 96 donors
 table(table(meta$donor))               # how many regions per donor
+                                       # What we can se from the overview: The dataset comprises 281 samples from 96 donors. In the AnCg, the design is perfectly balanced, with 24 samples per diagnosis. There are significantly more men than women, and the distribution varies across the groups; therefore, we correct for sex. Age, pH, and PMI show substantial variation, which justifies the selection of these covariates. Only the pH value for one donor is missing
 
-# ADDED: one row per donor, used for all donor-level tests below
-donors <- meta %>% distinct(donor, .keep_all = TRUE)
+# MAKING A NEW TABLE: DONOR-LEVEL TABLE (ONE ROW PER DONOR)
+# Each donor contributes 2-3 samples (one per brain region), so donor characteristics (diagnosis, age, sex, pH, PMI, race) are repeated in `meta`. Testing them per sample would count the same person up to three times (pseudoreplication). `donors` keeps one row per donor and is used for all donor-level tests below. `sample` and `region` are dropped because they differ between a donor's samples.
+donors <- meta %>% distinct(donor, .keep_all = TRUE) %>% select(-sample, -region)
+rownames(donors) <- NULL
 nrow(donors)
+donors
 ```
 
 **Interpretation.** The count matrix contains 57,905 genes × 281 samples of raw integer counts. Variable types: *diagnosis*, *region*, *sex*, *race* and *donor* are nominal; *age*, *pH* and *PMI* are continuous. There are 96 donors (24 per diagnosis) and most donors contributed tissue from all three regions, so **samples from the same donor are not independent**. Tests on donor-level variables are therefore done on one row per donor (`donors`), to avoid pseudoreplication.
@@ -127,11 +142,11 @@ nrow(donors)
 # Q2. Missing values: where, why, and how to handle
 
 ```{r q2_map, fig.height = 4}
-sum(is.na(counts))                       # expect 0
-colSums(is.na(meta))
+#WHERE ARE THE MISSING VALUES IN THE METADATA
+sum(is.na(counts))                       # expect 0 -> no missing values in the counts-dataset
+colSums(is.na(meta))                     # 3 missing ph values from the same donor in the metadata
 
-# Visual map of missingness in the metadata
-# CHANGED: plot stored in an object and printed, so it also appears in the HTML report
+# VISUAL MAP OF WHERE THE DATA IS MISSING IN THE METADATA (missingness map)
 p_miss <- meta %>%
   mutate(across(everything(), is.na)) %>%
   rowid_to_column("row") %>%
@@ -143,46 +158,76 @@ p_miss <- meta %>%
   theme_minimal() + theme(axis.text.x = element_text(angle = 45, hjust = 1))
 print(p_miss)
 ggsave("figures/Q2_missingness.png", p_miss, width = 7, height = 5)
+
+
+# VISUALISATION: PERCENTAGE OF MISSING VALUES PER VARIABLE IN A HORIZONTAL BAR PLOT
+p_miss_bar <- tibble(variable    = names(meta),
+                     pct_missing = 100 * colMeans(is.na(meta))) %>%
+  ggplot(aes(x = pct_missing, y = reorder(variable, pct_missing))) +
+  geom_col(fill = "steelblue") +
+  geom_text(aes(label = sprintf("%.1f%%", pct_missing)), hjust = -0.1, size = 3.5) +
+  scale_x_continuous(limits = c(0, 5), expand = c(0, 0)) +
+  labs(title = "Percentage of missing values by variable",
+       x = "Percentage of missing values", y = "Variable") +
+  theme_minimal()
+print(p_miss_bar)
+ggsave("figures/Q2_missing_bar.png", p_miss_bar, width = 7, height = 4)
 ```
 
 ```{r q2_handle}
-# Which donor is missing pH?
-meta %>% filter(is.na(ph)) %>% select(sample, donor, region, diagnosis)
+# WHICH DONOR IS MISSING THE PH VALUES?
+meta %>% filter(is.na(ph)) %>% select(sample, donor, region, diagnosis) # -> donor 4463
 
-# Is missingness related to diagnosis? (MCAR check)
-# CHANGED: tested per donor instead of per sample (one donor = 3 samples otherwise)
+# IS THIS MCAR?: is missingness related to diagnosis? 
+# (NO: with one donor this cannot establish MCAR)
 for (v in c("age", "ph", "pmi")) if (v %in% names(donors) && any(is.na(donors[[v]]))) {
   print(v); print(table(missing = is.na(donors[[v]]), donors$diagnosis))
-  print(fisher.test(table(is.na(donors[[v]]), donors$diagnosis)))
-}
+  print(fisher.test(table(is.na(donors[[v]]), donors$diagnosis))) # only done with donors (not samples) to avoid pseudoreplication
+} # it is probably MCAR
 
-# "Structural" missingness: donors missing one or more brain regions
+# SEARCHING FOR "STRUCTURAL" MISSINGNESS: donors missing one or more brain regions
 meta %>%
   dplyr::count(donor, region) %>%
   tidyr::complete(donor, region, fill = list(n = 0)) %>%
   dplyr::filter(n == 0) %>%
-  dplyr::left_join(dplyr::distinct(meta, donor, diagnosis), by = "donor")
+  dplyr::left_join(dplyr::distinct(meta, donor, diagnosis), by = "donor") #These are whole samples that were never sequenced (281 instead of 96 x 3 = 288), so is.na() cannot find them.Result: 7 missing samples, spread over diagnoses; none missing in the AnCg.
 
-# Handling: impute numeric covariates with the overall median (NOT per diagnosis,
-# which would leak the outcome), and keep a flag so the choice is transparent.
-# CHANGED: median computed over donors, so donors with 3 samples do not count 3 times
+# IMPUTATION OF THE MISSING PH VALUES
 for (v in c("age", "ph", "pmi")) if (v %in% names(meta) && any(is.na(meta[[v]]))) {
-  meta[[paste0(v, "_imputed")]] <- is.na(meta[[v]])
-  meta[[v]][is.na(meta[[v]])]   <- median(donors[[v]], na.rm = TRUE)
-}
+  meta[[paste0(v, "_imputed")]] <- is.na(meta[[v]])   # We attach a flag (by creating a new column (ph_imputated: TRUE/FALSE) with the imputated valus) to the imputed values so that we can identify the donor later on.
+  meta[[v]][is.na(meta[[v]])]   <- median(donors[[v]], na.rm = TRUE) 
+} # Median imputation was performed: the missing pH value was replaced by the median pH across all 95 other donors, which is 6.90.
 donors <- meta %>% distinct(donor, .keep_all = TRUE)   # refresh with imputed values
+donors
 ```
 
-**Interpretation.** The count matrix has no missing values. In the metadata only *brain pH* is missing, for one donor with schizophrenia (3 samples). With a single donor, missingness cannot be shown to depend on diagnosis, so we treat it as **MCAR** (missing completely at random). We impute the overall donor median rather than deleting the donor, because deletion reduces N and makes models with and without pH fit on different data. The flag `ph_imputed` keeps the choice visible. A few donors lack one brain region (structural missingness); this needs no imputation because analyses are done per region.
+**Interpretation.** The count matrix has no missing values. In the metadata only *brain pH* is missing, for one donor with schizophrenia (3 samples). With a single affected donor, the missingness mechanism cannot be established from the data: the Fisher test has no power and does not prove that the values are missing completely at random (MCAR). We **assume** MCAR, because there is no known reason why pH would be missing for this donor, and we state this as a limitation. We impute the overall donor median rather than deleting the donor, because deletion reduces N and makes models with and without pH fit on different data. The flag `ph_imputed` keeps the choice visible, and later parts check whether results change when this donor is excluded. Median imputation ignores the uncertainty of the missing value and slightly reduces the variance of pH, which is acceptable for a single donor but would not be for many missing values. A few donors lack one brain region (structural missingness); this needs no imputation because analyses are done per region.
 
 # Q3. Samples or features that behave unlike the rest
 
 ## 3a. Sample-level QC metrics
 
 ```{r q3a, fig.height = 9}
-# ADDED: mitochondrial genes (Ensembl IDs of the 37 chrM genes all start with ENSG000002 and
-# are the last 37 rows of the matrix); a high mitochondrial fraction points to degraded tissue
-mt_genes <- tail(rownames(counts), 37)
+# MITOCHONDRIAL GENES AS A MEASURE OF RNA QUALITY
+#This step identifies the 37 genes of the mitochondrial genome so that we can calculate the percentage of mitochondrial reads in each sample. Mitochondrial RNA is protected inside the mitochondria and degrades more slowly than ordinary cytoplasmic mRNA. As tissue degrades, the share of mitochondrial reads therefore increases, so a high percentage indicates poorer tissue quality. In our data, the median is about 16%, ranging from 8.5% to 59%. For this reason, the mitochondrial percentage is included as a covariate in the model. The genes are selected by their Ensembl IDs rather than by their position in the file, which guarantees that the correct genes are used, and the list is cross-checked against the annotation database.
+
+
+# ADDED: mitochondrial genes (Ensembl IDs of the 37 chrM genes all start with ENSG000002 and are the last 37 rows of the matrix); a high mitochondrial fraction points to degraded tissue. We will identify mitochondrial genes by their Ensembl IDs (the 37 genes of the mitochondrial genome, GRCh37/Ensembl 75) instead of by their position in the file
+mt_ids <- c("ENSG00000210049","ENSG00000211459","ENSG00000210077","ENSG00000210082","ENSG00000209082",
+            "ENSG00000198888","ENSG00000210100","ENSG00000210107","ENSG00000210112","ENSG00000198763",
+            "ENSG00000210117","ENSG00000210127","ENSG00000210135","ENSG00000210140","ENSG00000210144",
+            "ENSG00000198804","ENSG00000210151","ENSG00000210154","ENSG00000198712","ENSG00000210156",
+            "ENSG00000228253","ENSG00000198899","ENSG00000198938","ENSG00000210164","ENSG00000198840",
+            "ENSG00000210174","ENSG00000212907","ENSG00000198886","ENSG00000210176","ENSG00000210184",
+            "ENSG00000210191","ENSG00000198786","ENSG00000198695","ENSG00000210194","ENSG00000198727",
+            "ENSG00000210195","ENSG00000210196")
+# Cross-check with the annotation database when it is installed (chromosome "MT")
+if (requireNamespace("EnsDb.Hsapiens.v75", quietly = TRUE)) {
+  mt_annot <- ensembldb::genes(EnsDb.Hsapiens.v75::EnsDb.Hsapiens.v75, filter = AnnotationFilter::SeqNameFilter("MT"))$gene_id
+  stopifnot(setequal(mt_ids, mt_annot))
+}
+stopifnot(all(mt_ids %in% rownames(counts)))
+mt_genes <- mt_ids
 
 qc <- tibble(sample      = colnames(counts),
              lib_size    = colSums(counts),
@@ -216,11 +261,16 @@ qc %>% filter(flag_libsize | flag_detected) %>%
   select(sample, region, diagnosis, lib_size, n_detected, pct_mito)
 
 # Is library size associated with diagnosis? (technical vs biology)
-kruskal.test(lib_size ~ diagnosis, data = qc)
-kruskal.test(pct_mito ~ diagnosis, data = qc)                                          # ADDED
+# CHANGED: tested WITHIN each region, so every donor occurs only once per test
+# (testing all samples together would count most donors three times = pseudoreplication)
+qc %>% group_by(region) %>%
+  summarise(p_lib_size = kruskal.test(lib_size ~ diagnosis)$p.value,
+            p_pct_mito = kruskal.test(pct_mito ~ diagnosis)$p.value) %>%
+  mutate(across(starts_with("p_"), ~ signif(.x, 3)))
 
 # ADDED: sample IDs (SLxxxx) seem to follow processing order; the SL58xx-SL60xx samples
-# have much smaller libraries, which suggests a separate sequencing batch
+# have much smaller libraries; this MAY reflect a separate processing/sequencing run, but the
+# metadata contain no batch information, so this cannot be verified
 qc <- qc %>% mutate(id_number = as.numeric(sub("SL", "", sample)),
                     id_series = cut(id_number, c(0, 6100, 9000, Inf),
                                     labels = c("SL58xx-SL60xx", "SL61xx-SL88xx", "SL3xxxx")))
@@ -229,7 +279,7 @@ qc %>% group_by(id_series) %>%
 table(qc$id_series, qc$diagnosis)
 ```
 
-**Interpretation.** Library size and mitochondrial fraction vary considerably between samples, so normalization is needed. Library size does not differ between diagnoses. Eleven samples are flagged by the 3-MAD rule. Most of them have either a very small library (the SL58xx–SL60xx samples, which look like a separate sequencing batch with lower depth) or an unusually high number of detected genes. That batch is spread over all four diagnoses, so it adds noise but is not confounded with diagnosis.
+**Interpretation.** Library size and mitochondrial fraction vary considerably between samples, so normalization is needed. Within each region, library size and mitochondrial fraction were compared between diagnoses with one sample per donor (see table above). Eleven samples are flagged by the 3-MAD rule. Most of them have either a very small library (the SL58xx–SL60xx samples, which have markedly lower sequencing depth) or an unusually high number of detected genes. This pattern is consistent with a separate processing or sequencing run, but because the metadata contain no batch information we cannot verify it and treat it as a hypothesis. The series is spread over all four diagnoses, so if it is a batch, it adds noise rather than confounding diagnosis.
 
 ## 3b. Sex check
 
@@ -378,6 +428,9 @@ p_box <- bind_rows(
   theme(axis.text.x = element_blank()) + labs(x = "sample (first 40)")
 print(p_box)
 ggsave("figures/Q4_boxplots.png", p_box, width = 9, height = 6)
+
+nrow(counts_f)
+
 ```
 
 **Interpretation.** Filtering removes genes that are (almost) never detected; they carry no information and every extra gene is an extra test later on. Size factors correct for differences in sequencing depth. After VST, the standard deviation no longer depends on the mean expression, which is what PCA and clustering assume, and the sample distributions become comparable.
@@ -427,14 +480,32 @@ assoc <- expand_grid(PC = paste0("PC", 1:10), cov = covs) %>%
     if (is.numeric(x)) cor.test(x, y, method = "spearman", exact = FALSE)$p.value
     else kruskal.test(y ~ factor(x))$p.value
   }) %>% ungroup() %>% mutate(PC = factor(PC, paste0("PC", 1:10)))
+# ADDED: 100 tests (10 PCs x 10 variables) -> Benjamini-Hochberg adjustment; analysis is exploratory
+assoc <- assoc %>% mutate(fdr = p.adjust(p, method = "BH"))
 p_assoc <- ggplot(assoc, aes(PC, cov, fill = -log10(p))) + geom_tile() +
-  geom_text(aes(label = ifelse(p < 0.05, "*", "")), size = 5) +
-  scale_fill_viridis_c() + labs(title = "PC-covariate association (* p < 0.05)", y = NULL)
+  geom_text(aes(label = ifelse(fdr < 0.05, "*", "")), size = 5) +
+  scale_fill_viridis_c() + labs(title = "PC-covariate association (* BH-adjusted p < 0.05, exploratory)", y = NULL)
 print(p_assoc)
 ggsave("figures/Q5_pc_covariate_assoc.png", p_assoc, width = 8, height = 4.5)
 ```
 
-**Interpretation.** PC1 separates nucleus accumbens from the two cortical regions: **region is by far the largest source of variation**. The next PCs are associated with sex (PC2, driven by X/Y genes if these were not removed in 4a) and with tissue-quality variables (mitochondrial fraction, pH, number of detected genes), while diagnosis is only weakly associated with PC2 and PC3. The disease effect is therefore small compared with other sources of variation. Analyses should be done per region, with pH and RNA quality as covariates.
+```{r q5b_loadings}
+# ADDED: which genes drive PC2 and PC3? (top loadings, with gene names and chromosome if available)
+top_load <- function(pc, n = 10) {
+  l <- pca_all$pc$rotation[, pc]; ids <- names(sort(abs(l), decreasing = TRUE))[1:n]
+  out <- tibble(gene_id = ids, loading = round(l[ids], 3))
+  if (requireNamespace("EnsDb.Hsapiens.v75", quietly = TRUE)) {
+    g <- ensembldb::genes(EnsDb.Hsapiens.v75::EnsDb.Hsapiens.v75)
+    out$symbol <- g$gene_name[match(ids, g$gene_id)]
+    out$chr    <- as.character(GenomicRanges::seqnames(g))[match(ids, g$gene_id)]
+  }
+  out
+}
+top_load("PC2")
+top_load("PC3")
+```
+
+**Interpretation.** PC1 separates nucleus accumbens from the two cortical regions: **region is by far the largest source of variation**. The next PCs are associated with tissue-quality variables (mitochondrial fraction, pH, number of detected genes) and, depending on whether X/Y genes were removed in 4a, with sex; the loadings above show which genes drive PC2 and PC3 and should be checked before interpreting them biologically. Diagnosis is at most weakly associated with these PCs. Because 100 associations are tested, stars indicate BH-adjusted p < 0.05 and the analysis is explicitly exploratory. The disease effect is therefore small compared with other sources of variation. Analyses should be done per region, with pH and RNA quality as covariates.
 
 ## 5c. Within each region
 
@@ -505,5 +576,5 @@ sessionInfo()
 **Conclusion of Part 1.** The data are suitable for the next parts, with three consequences:
 
 1. **Analyse per region.** Region dominates the variation, and within one region every donor occurs only once, which avoids pseudoreplication.
-2. **Adjust for brain pH and RNA quality.** pH differs between diagnosis groups and, together with the mitochondrial fraction, drives the main technical PCs.
+2. **Adjust for age, sex, brain pH and RNA quality.** These covariates are chosen **a priori**, because they are known to affect gene expression in post-mortem brain tissue, and not only because of significance tests here. The exploration supports this choice: pH differs between diagnosis groups and, together with the mitochondrial fraction, is associated with the main technical PCs. The mitochondrial fraction is a proxy for RNA quality, not a direct measure of RNA integrity.
 3. **Expect small effects.** Diagnosis does not drive any major PC, so effects per gene will be small and multiple-testing correction will be strict.

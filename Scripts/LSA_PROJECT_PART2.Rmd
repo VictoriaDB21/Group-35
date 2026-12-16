@@ -31,7 +31,8 @@ dir.create("figures", showWarnings = FALSE)
 
 ```{r data}
 # Analysis-ready objects from Part 1 (filtered, normalized, VST-transformed)
-pre  <- readRDS("../Data/GSE80655_preprocessed.rds")
+
+pre  <- readRDS("GSE80655_preprocessed.rds")
 vmat <- assay(pre$vsd)
 meta <- pre$meta %>%
   left_join(select(pre$qc, sample, pct_mito), by = "sample")
